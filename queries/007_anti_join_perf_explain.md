@@ -1,9 +1,17 @@
+# B7-SUP — Reading an anti-join plan
 
--- EXPLAINING THE OUTPUT FROM THE PERFORMANCE QUERIES
+Which tracks have no corresponding invoice line? The [B7 exercise](007_anti_join.pgsql) asks the question. The [supplementary benchmark](007_anti_join_perf.pgsql) compares two ways of answering it.
 
-OUTPUT FROM RUNNING: 
+## Before running the comparison
 
--- 2) Anti-join (LEFT JOIN / IS NULL)
+The file starts with two `VACUUM ANALYZE` commands. The [test runner](../tests/README.md#why-b7-sup-fails) runs statements in a transaction. The [historical report](../artifacts/query_test_report.md) records a failure at the first `VACUUM`, before either query plan was measured. The plan below is a separate example. It does not establish that maintenance ran.
+
+On a disposable Chinook database, select just the two `EXPLAIN` statements in the benchmark. `ANALYZE` in an execution plan runs the underlying query. If the database needs maintenance, handle it separately with the necessary permissions outside a transaction block.
+
+## Recorded LEFT JOIN plan
+
+The first query keeps each track whose join found no invoice line.
+
 ```sql
 EXPLAIN (ANALYZE, BUFFERS, VERBOSE)
 SELECT t.*
@@ -36,14 +44,12 @@ Execution Time: 1.821 ms
 ```
 
 
-**Quick interpretation**
+## Reading the result
 
-- **Plan type:** Hash Anti Join — returns rows from `track` that have no matching `invoice_line`.  
-- **How it ran:** Planner did a sequential scan of `track` (3503 rows) and built a hash from `invoice_line` (2240 rows), then probed the hash with each `track` row using `t.track_id = il.track_id`.  
-- **Resources / perf:** small buffer usage (shared hit=60), hash memory ~111kB, execution time ~1.82 ms — indicates the work was in-memory and very fast.  
-- **Why planner chose this:** the build side (`invoice_line`) is smaller and a hash-based anti-join was cheapest given current stats; also no need for an index if hash is cheap.  
-- **Takeaway:** this is an efficient plan for current data sizes — no obvious problem.  
-- **If you want to optimize further:**  
-  - Ensure stats are up-to-date (`VACUUM ANALYZE`) — you already ran that.  
-  - Add an index on `public.invoice_line(track_id)` if you frequently run this anti-join; that can enable nested-loop/index plans for very skewed data or different workloads.  
-  - Compare with the `NOT EXISTS` plan (run the other EXPLAIN you added) and compare `actual time`, `Buffers`, and node types; paste that output and I’ll interpret differences.
+- **Result** The Hash Anti Join returned 1,519 tracks. PostgreSQL scanned 3,503 tracks and built a hash table from 2,240 invoice lines. A track can occur on multiple lines, so subtracting the input counts would give the wrong answer.
+- **Cost of this run** The output records 60 shared buffer hits, 111 kB of hash memory and 1.821 ms execution time. These measurements belong to this sample and environment.
+- **Index context** The [baseline schema](../migrations/001_create_schema.sql) already creates `invoice_line_track_id_idx` on `invoice_line(track_id)`. A sequential scan here does not imply a missing index. Check the actual schema before considering an index experiment.
+
+## Compare with NOT EXISTS
+
+Run the other plan against the same snapshot. Check the two SELECTs return the same track IDs before comparing the join type, actual rows, buffers and execution time. Record repeated measurements under similar conditions. If both plans choose a hash anti-join, the two spellings can lead to the same execution strategy.
